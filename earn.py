@@ -1593,9 +1593,14 @@ JPS_NEWS_SYS = """당신은 한국 자산운용사 애널리스트를 돕는 리
 - 숫자·금액·비율·날짜는 기사 그대로(億円→억엔, 前年同期比→전년 동기 대비).
 - 기사에 없는 해석·전망·투자 판단은 쓰지 않는다.
 - 본문이 광고·로그인 안내뿐이거나 비었으면 lines를 빈 목록으로.
-출력은 JSON만: {{"lines": ["첫 줄", "둘째 줄", "셋째 줄"]}}
+- 먼저 이 기사가 '{name}' 주식을 보는 투자자에게 의미가 있는지 판정해 relevant에 적는다.
+  relevant=false: 제품 리뷰·사용기, 할인·세일·캠페인·이벤트 안내, 기업가치에 영향이 작은 일상적인 신제품·서비스 소개, 스포츠·대회·후원·연예·음악·게임 내용,
+  생활 정보·질문답변·사용 팁, 회사 이름이 플랫폼·브랜드·대회 이름으로만 언급된 기사, 다른 회사가 주인공인 기사.
+  relevant=true: 실적·전망, 주가·애널리스트 평가, 인수합병·제휴·자본정책, 사업 전략·신사업·설비투자·가격 정책, 판매 실적·점유율, 규제·소송·사고, 경영진 인사, 업계 구조 변화.
+  애매하면 true. relevant=false면 lines는 빈 목록으로.
+출력은 JSON만: {{"relevant": true, "lines": ["첫 줄", "둘째 줄", "셋째 줄"]}}
 
-[기사] 제목: {title}
+[기사] 종목: {name} / 제목: {title}
 본문:
 {body}"""
 
@@ -1658,10 +1663,12 @@ def _jps_job(key):
                 body = _article_text(real)
                 if "フラッシュニュースです" in body[:80]: body = ""   # 제목만 옮긴 속보(본문 없음) — 제목뿐인 내용을 요약이라고 붙이지 않음
                 if len(body) > 120:
-                    j = gemini_json(JPS_NEWS_SYS.format(title=x["title"], body=body[:3500]), timeout=60, models=MON_MODELS) or {}
+                    j = gemini_json(JPS_NEWS_SYS.format(name=x.get("name") or x.get("code") or "", title=x["title"], body=body[:3500]), timeout=60, models=MON_MODELS) or {}
                     lines = [re.sub(r"^\s*(?:[•\-*・]|\d{1,2}[.)])\s*", "", str(l)).strip() for l in (j.get("lines") or [])][:3]
                     lines = [l for l in lines if re.search(r"[가-힣]", l) and len(re.findall(r"[\u3040-\u30ff]", l)) <= len(l) * 0.2]
                     ko = "\n".join("• " + l for l in lines)
+                    if j.get("relevant") is False:   # 투자와 무관한 기사로 판정 → 워커가 보내지 않음(2026-11-30)
+                        ko = "__SKIP__"; log("jps news 무관 판정", x.get("code"), x["title"][:40])
             except Exception as e:
                 log("jps news sum error", x.get("code"), str(e)[:80])
             out.append({"id": x["id"], "ko": ko})
@@ -1704,7 +1711,10 @@ _JPNEWS = {"t": 0, "run": None, "ptr": 0}
 JPNEWS_EVERY = 240      # 4분마다
 JPNEWS_PER_RUN = 12     # 한 번에 확인할 종목 수(워커가 주인 종목을 앞에 줌)
 
-_JPNEWS_NOISE = re.compile(r"【アナリスト予想】.*対前週|^本日の【|ランキング|銘柄カルテ|転換銘柄一覧|雲抜け銘柄一覧|リターン・リバーサル|新株交付リスト|レーティング[週日]報")
+_JPNEWS_NOISE = re.compile(r"【アナリスト予想】.*対前週|^本日の【|ランキング|銘柄カルテ|転換銘柄一覧|雲抜け銘柄一覧|リターン・リバーサル|新株交付リスト|レーティング[週日]報"
+                           # 2026-11-30: 회사 이름으로 찾은 기사에 섞이는 소비자용 글(할인·리뷰·스포츠·사진 기사)은 제목만으로 뺌
+                           r"|^[<＜]?画像|セール|キャンペーン|クーポン|[0-9０-９]+\s*[%％]\s*(?:オフ|OFF|還元)|円\s*(?:オフ|OFF)|お買い得|最安|割引|ブラックフライデー|福袋|プレゼント"
+                           r"|実食|レビュー|開封|使ってみた|攻略|リーグ|優勝|選手権|スタジアム|観戦|棋王戦|^Q[.．]", re.I)
 
 def _yahoo_news(code):
     h = http(f"https://finance.yahoo.co.jp/quote/{code}.T/news", timeout=20).decode("utf-8", "ignore")
@@ -1731,7 +1741,7 @@ def _gnews(code, q):
         title, src, link = nfkc(g("title")), g("source"), g("link")
         if src and title.endswith(" - " + src):
             title = title[:-(len(src) + 3)]
-        if title and link:
+        if title and link and not _JPNEWS_NOISE.search(title):
             out.append({"code": code, "title": title, "url": link, "src": src or "Google News", "via": "gnews"})
     return out
 
