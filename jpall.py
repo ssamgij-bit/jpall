@@ -1680,6 +1680,16 @@ def gemini_json(prompt, timeout=150, models=None):
         break
     return None
 
+_REPEAT = re.compile(r"(.{1,16}?)\1{5,}", re.S)
+def ai_tidy(v):
+    """모델이 같은 글자를 끝없이 되풀이하는 오류 출력 방어(2026-12-05): 40자 이상 이어지는 되풀이는 시작점에서 자름(목록·객체 안쪽까지)"""
+    if isinstance(v, str):
+        m = _REPEAT.search(v)
+        return v[:m.start()].rstrip(" ,.·:;-—(") if m and len(m.group(0)) >= 40 and re.search(r"\w", m.group(1)) else v
+    if isinstance(v, list): return [ai_tidy(x) for x in v]
+    if isinstance(v, dict): return {k: ai_tidy(x) for k, x in v.items()}
+    return v
+
 def _gemini_try(key, prompt, timeout, models):
     quota = 0
     for model in models or GEMINI_MODELS:
@@ -1689,8 +1699,9 @@ def _gemini_try(key, prompt, timeout, models):
                                "generationConfig": {"temperature": 0.2, "maxOutputTokens": 8000, "responseMimeType": "application/json"}}).encode()
             r = json.loads(http(f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={key}",
                                 timeout=timeout, data=body, headers={"content-type": "application/json"}))
+            if r["candidates"][0].get("finishReason") == "MAX_TOKENS": raise ValueError("응답이 출력 한도에서 잘림")   # → 다음 모델
             txt = "".join(p.get("text", "") for p in r["candidates"][0]["content"]["parts"])
-            out = json.loads(re.sub(r"^```(json)?|```$", "", txt.strip()))
+            out = ai_tidy(json.loads(re.sub(r"^```(json)?|```$", "", txt.strip())))
             if models: log("gemini ok", model, f"{time.time() - t0:.0f}s")
             return out, False
         except Exception as e:
