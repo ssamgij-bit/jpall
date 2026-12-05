@@ -164,10 +164,16 @@ def translate(st, titles):
             url = "https://translate.googleapis.com/translate_a/single?client=gtx&sl=ja&tl=ko&dt=t&q=" + urllib.parse.quote(q)
             r = json.loads(http(url, timeout=20))
             out = "".join(x[0] for x in r[0]).split("\n")
+            if len(out) != len(part) and len(part) > 1:   # 줄 수가 어긋나면 묶음 전체가 번역 없이 나가던 문제(2026-12-05): 한 건씩 다시
+                log("translate 줄 수 불일치 → 한 건씩", len(part), len(out)); out = []
+                for t in part:
+                    time.sleep(0.3)
+                    r1 = json.loads(http("https://translate.googleapis.com/translate_a/single?client=gtx&sl=ja&tl=ko&dt=t&q=" + urllib.parse.quote(pre_tr(t)), timeout=20))
+                    out.append(" ".join("".join(x[0] for x in r1[0]).split("\n")))
             if len(out) == len(part):
                 for src, ko in zip(part, out):
                     for a, b in FIX: ko = re.sub(a, b, ko).strip()
-                    cache[src] = ko
+                    if ko: cache[src] = ko
         except Exception as e:
             log("translate error", e); break
         time.sleep(0.5)
