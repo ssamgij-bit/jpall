@@ -1100,6 +1100,9 @@ def build(card):
                     + "</p>" + ins_html)
     qa_html = ""
     qa = [x for x in (ai.get("qa") or []) if isinstance(x, dict) and x.get("q")]
+    if qa and not (rec_pdfs or rec_texts):
+        # 2026-12-10: 질의응답·설명회 기록이 첨부되지 않았으면 싣지 않음(기록 없이 AI가 설명 자료 내용을 문답 꼴로 만들 수 있어 출처를 확인할 수 없음 — 타이미 리포트에서 의심)
+        E.log("report qa dropped(no record attached)", code, len(qa)); qa = []
     if qa:
         qa_html = ("<h2>경영진 Q&amp;A</h2><div class=card>" + "".join(
             f"<p><b>Q{i}. {esc(x['q'])}</b><br>{esc(x.get('a'))}" + (f" <small>— {esc(x.get('who'))}</small>" if x.get("who") else "") + "</p>"
