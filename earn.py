@@ -171,7 +171,18 @@ def kb_finance(code):
                 out["y"].append({"fc": bool(m.group(1)), "end": f"{m.group(2)}-{m.group(3)}", "rev": _num(c[1]), "op": _num(c[2]),
                                  "ord": _num(c[3]), "ni": _num(c[4]), "eps": _num(c[5]), "dps": _num(c[6]), "ann": ann.group(0) if ann else ""})
     out.pop("_ytb", None)
+    for fx in KB_Q_FIX.get(code, []):   # 가부탄 3개월 표에 빠진 분기 보충
+        if not any(q["end"] == fx["end"] for q in out["q"]):
+            out["q"].append(dict(fx))
+    out["q"].sort(key=lambda q: q["end"])
     return out
+
+# 가부탄 3개월 실적 표에 없는 분기(결산기 변경의 변칙 결산 등)를 결산단신으로 직접 채움. 금액 백만엔
+# 215A 타이미: 결산기 10월→4월 변경, FY4/26은 6개월(2025-11~2026-04) 변칙 결산. 2~4월 = 6개월 합계(결산단신 2026-06-11: 매출 21,006·영익 3,812·경상 3,760·순익 2,439)
+#   − 11~1월 분기(10,856·2,108·2,082·1,439). 2026-12-10 추가
+KB_Q_FIX = {
+    "215A": [{"start": "2026-02", "end": "2026-04", "rev": 10150.0, "op": 1704.0, "ord": 1678.0, "ni": 1000.0, "eps": None, "ann": "2026-06-11"}],
+}
 
 def kb_fc_hist(code):
     """가부탄 '결산·수정 이력'(期初·修正·実績) → {"2027-03": [{"d": "2026-10-30", "k": "초|수|실", "rev", "op", "ord", "ni"}]} 금액 백만 엔
@@ -1902,7 +1913,7 @@ def _start_jobs(st):
     q = st.get("ask_q") or []
     while q and len([x for x in JOBS if x["kind"] in ("analyze", "card")]) < MAX_ASK:
         job = q.pop(0)
-        _submit("analyze", analyze_code, job["code"], job=job)
+        _submit("analyze", analyze_code, job["code"], job.get("d"), job=job)
     # 2) IR·Q&A 요약
     q = st.get("ir_q") or []
     while q:
@@ -2136,23 +2147,31 @@ def label_of(code):
         if c == code: return f"{ko or en or jp}({c})"
     return code
 
-def analyze_code(code):
-    """스크리닝과 상관없이 최근 분기 실적 분석 재료(analyze와 같은 모양) + 게시용 row"""
+def analyze_code(code, day=None):
+    """스크리닝과 상관없이 최근 분기 실적 분석 재료(analyze와 같은 모양) + 게시용 row. day: 방금 나온 결산단신의 발표일(관심 종목 알림)"""
     kb = kb_finance(code)
     if not kb["q"]: raise RuntimeError("가부탄 분기 실적이 없습니다")
     last = kb["q"][-1]
     ann = (last.get("ann") or "").replace("-", "")
     row, rows, r, qual = None, [], None, ""
-    if ann and (now().date() - dt.date(int(ann[:4]), int(ann[4:6]), int(ann[6:]))).days <= 30:
+    # 2026-12-10(타이미): 발표 직후엔 가부탄 표가 아직 지난 분기라, 지난 분기 숫자에 이번 설명 자료가 섞인 카드가 나갔음
+    # → 가부탄의 마지막 발표일보다 새 결산단신(알림을 일으킨 날·오늘)이 TDnet에 있으면 그것부터 씀
+    days = [d_ for d_ in dict.fromkeys([day, now().strftime("%Y%m%d")]) if d_ and d_ > ann]
+    if ann and (now().date() - dt.date(int(ann[:4]), int(ann[4:6]), int(ann[6:]))).days <= 30: days.append(ann)
+    for d_ in days:
         try:
-            rows = scan_tdnet(ann)
+            rows = scan_tdnet(d_)
             row = next((x for x in rows if x["code"] == code and is_tanshin(x)), None)
             if row: r, qual = read_tanshin(row)
         except Exception as e:
             log("tdnet lookup error", code, e)
+        if r: break
     if not r:  # TDnet 보관 기간(약 1개월)이 지났으면 가부탄 표로 누적·가이던스 구성
         fy = [y for y in kb["y"] if not y["fc"]]
         fem = int((fy[-1] if fy else kb["y"][-1])["end"][5:7]) if kb["y"] else int(last["end"][5:7])
+        fc0 = next((y for y in kb["y"] if y["fc"]), None)
+        if fc0 and fy and last["end"] > fy[-1]["end"]:   # 결산기 변경(타이미 10월→4월): 새 회계연도 분기는 회사 예상 연도의 결산월 기준으로 몇 분기인지 셈
+            fem = int(fc0["end"][5:7])
         end = last["end"]; k = (int(end[5:7]) - fem - 1) % 12 // 3 + 1
         start = ym_add(end, -3 * k + 1)
         cur = [q for q in kb["q"] if start <= q["start"] and q["end"] <= end]
@@ -2364,7 +2383,7 @@ def notify_watchers(st, rows):
             key = f"{uid}:{r['id']}"
             if key in sent: continue
             sent[key] = r["d"]
-            st.setdefault("ask_q", []).append({"code": r["code"], "chat": int(uid) if uid.lstrip("-").isdigit() else uid, "ts": time.time(), "watch": True})
+            st.setdefault("ask_q", []).append({"code": r["code"], "chat": int(uid) if uid.lstrip("-").isdigit() else uid, "ts": time.time(), "watch": True, "d": r["d"]})
             bump(st, "watch")
     if len(sent) > 5000:
         for k in sorted(sent, key=sent.get)[:1000]: sent.pop(k)
